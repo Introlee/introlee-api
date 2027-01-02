@@ -16,6 +16,10 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY app ./app
+# For one-off commands in this image: migrations, and the first admin owner.
+COPY alembic ./alembic
+COPY alembic.ini ./
+COPY scripts/create_admin_owner.py scripts/generate_service_keypair.py ./scripts/
 ENV PATH="/app/.venv/bin:${PATH}"
 
 RUN useradd --create-home --uid 10001 appuser

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -73,6 +73,99 @@ def test_fresh_install_is_not_late_before_its_first_expected_tick():
     assert scheduled.project(job(), current, NOW).status == "ok"
 
 
+def test_fresh_daily_history_does_not_expect_a_run_before_it_was_installed():
+    current = worker().model_copy(update={"history_started_at": NOW})
+    item = job(schedule=Schedule(hour=4, minute=0))
+    result = scheduled.project(item, current, NOW + timedelta(hours=4))
+    assert result.status == "ok"
+    assert result.expected_run_at == datetime(2027, 1, 3, 4, 0, 0, 123456, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    "schedule,grace",
+    [
+        (Schedule(), 180),
+        (Schedule(minute=0), 360),
+        (Schedule(hour=4, minute=0), 3600),
+        (Schedule(weekday="mon", hour=4, minute=0), 3600),
+        (Schedule(day=1, hour=4, minute=0), 3600),
+    ],
+)
+def test_late_allowance_follows_frequency_and_never_exceeds_one_hour(schedule, grace):
+    item = job(schedule=schedule, last_run=run(started_at=NOW))
+    expected = schedule.next(NOW)
+    boundary = expected + timedelta(seconds=grace)
+    assert scheduled.project(item, worker(), boundary).status == "ok"
+    result = scheduled.project(item, worker(), boundary + timedelta(microseconds=1))
+    assert result.status == "late" and result.grace_seconds == grace
+
+
+def test_running_stops_at_its_deadline_including_the_exact_boundary():
+    deadline = NOW + timedelta(seconds=80)
+    active = run("running").model_copy(update={"deadline_at": deadline})
+    item = job(last_run=active)
+    before = deadline - timedelta(microseconds=1)
+    assert scheduled.project(item, worker(), before).status == "running"
+    assert scheduled.project(item, worker(), deadline).status == "failed"
+
+
+async def test_worker_published_queue_takes_precedence_over_the_api_default():
+    from app.jobs import scheduled as recorder
+
+    class Redis:
+        def __init__(self):
+            self.values = {}
+
+        async def get(self, key):
+            return self.values.get(key)
+
+        def pipeline(self, *, transaction):
+            return Pipeline(self)
+
+    class Pipeline:
+        def __init__(self, redis):
+            self.redis, self.commands = redis, []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def __getattr__(self, command):
+            def enqueue(*args, **kwargs):
+                self.commands.append((command, args, kwargs))
+                return self
+
+            return enqueue
+
+        async def execute(self):
+            values = []
+            for command, args, kwargs in self.commands:
+                if command == "set":
+                    if not kwargs.get("nx") or args[0] not in self.redis.values:
+                        self.redis.values[args[0]] = args[1]
+                    values.append(True)
+                elif command == "exists":
+                    values.append(args[0] in self.redis.values)
+                elif command == "get":
+                    values.append(self.redis.values.get(args[0]))
+                else:
+                    raise AssertionError(command)
+            return values
+
+    redis = Redis()
+    item = job(tracking="job_runs")
+    await recorder.startup(
+        {"redis": redis, "scheduled_service": "inroad-api", "scheduled_queue": "real-worker"},
+        [item],
+    )
+    current = await recorder.read(redis, service="inroad-api", queue="different-api-default")
+    assert current.queue == "real-worker"
+    assert current.published_at is not None
+    assert [entry.key for entry in current.jobs] == [item.key]
+
+
 def test_missing_heartbeat_does_not_invent_zero_counts():
     current = worker().model_copy(update={"worker_heartbeat": False})
     result = scheduled.project(job(last_run=run()), current, NOW)
@@ -94,6 +187,13 @@ def test_missing_heartbeat_does_not_invent_zero_counts():
 )
 def test_next_run_uses_arq_in_utc(schedule, expected):
     assert schedule.next(NOW) == expected
+
+
+def test_next_run_is_utc_even_when_the_host_time_is_not():
+    local = NOW.astimezone(timezone(timedelta(hours=5)))
+    assert Schedule(hour=4, minute=0).next(local) == datetime(
+        2027, 1, 3, 4, 0, 0, 123456, tzinfo=UTC
+    )
 
 
 async def test_unavailable_peer_has_a_visible_state_without_fake_jobs(monkeypatch):
@@ -119,6 +219,26 @@ async def test_worker_schema_rejects_a_service_mismatch(monkeypatch):
     monkeypatch.setattr(scheduled.peers, "call", call)
     result, state = await scheduled._worker("inroad-sourcing")
     assert result is None and state.state == "unavailable"
+
+
+@pytest.mark.parametrize("service", ["inroad-api", "inroad-sourcing"])
+async def test_worker_without_a_published_schedule_is_no_data(monkeypatch, service):
+    empty = ScheduledJobsOut(service=service, queue="test", checked_at=NOW)
+
+    async def read(*args, **kwargs):
+        return empty
+
+    async def call(*args, **kwargs):
+        return empty.model_dump(mode="json"), scheduled.PeerState(
+            service=service, state="ok", checked_at=NOW
+        )
+
+    monkeypatch.setattr(scheduled, "get_arq_pool", lambda: object())
+    monkeypatch.setattr(scheduled, "read_worker", read)
+    monkeypatch.setattr(scheduled.peers, "call", call)
+    result, state = await scheduled._worker(service)
+    assert result is None and state.state == "unavailable"
+    assert state.detail == "worker_schedule_unavailable"
 
 
 async def test_endpoint_requires_runs_permission_and_audits_success(panel, monkeypatch, db_session):

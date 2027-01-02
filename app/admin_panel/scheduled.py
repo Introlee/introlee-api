@@ -76,7 +76,7 @@ def project(job: ScheduledJob, worker: ScheduledJobsOut, now: datetime) -> Sched
     values.update(expected_run_at=expected, grace_seconds=grace)
     if last and last.status == "running":
         deadline = last.deadline_at or last.started_at + timedelta(seconds=job.timeout_seconds + 30)
-        if now <= deadline:
+        if now < deadline:
             return ScheduledJobView(
                 **values, status="running", reason="The worker is running this job."
             )
@@ -87,7 +87,7 @@ def project(job: ScheduledJob, worker: ScheduledJobsOut, now: datetime) -> Sched
             late=True,
             reason="The next scheduled run has not started within its grace period.",
         )
-    if last and last.status in {"failed", "interrupted"}:
+    if last and last.status in {"failed", "interrupted", "running"}:
         return ScheduledJobView(
             **values, status="failed", reason="The latest run failed or was interrupted."
         )
@@ -111,6 +111,13 @@ async def _worker(service: str) -> tuple[ScheduledJobsOut | None, PeerState]:
                 checked_at=now,
                 detail="scheduled_history_unavailable",
             )
+        if body.published_at is None:
+            return None, PeerState(
+                service=service,
+                state="unavailable",
+                checked_at=now,
+                detail="worker_schedule_unavailable",
+            )
         return body, PeerState(service=service, state="ok", checked_at=now)
     raw, state = await peers.call(
         service,
@@ -127,6 +134,13 @@ async def _worker(service: str) -> tuple[ScheduledJobsOut | None, PeerState]:
     except (ValidationError, ValueError):
         return None, PeerState(
             service=service, state="unavailable", checked_at=now, detail="invalid_scheduled_history"
+        )
+    if body.published_at is None:
+        return None, PeerState(
+            service=service,
+            state="unavailable",
+            checked_at=now,
+            detail="worker_schedule_unavailable",
         )
     return body, state
 
