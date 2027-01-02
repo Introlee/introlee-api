@@ -43,6 +43,7 @@ from app.routers import (
     internal_agents,
     internal_workspace,
     journey_recommendation,
+    limits,
     messages,
     notifications,
     onboarding,
@@ -131,6 +132,7 @@ def create_app() -> FastAPI:
         app.include_router(router, prefix="/api/goals/{goal_id}/job-seeker")
 
     app.include_router(health.router)
+    app.include_router(limits.router)
     app.include_router(research.router)
     app.include_router(companies_match.router)
     _include_goal_scoped(companies.router)

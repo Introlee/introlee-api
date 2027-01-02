@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.journeys.shared.search_filters import SearchFilters
+
 
 class ExploreIntent(BaseModel):
     """What an explorer wants to learn about: one industry, plus the optional
@@ -15,6 +17,9 @@ class ExploreIntent(BaseModel):
     you_are: str | None = Field(default=None, max_length=120)
     where: str | None = Field(default=None, max_length=120)
     growing: str | None = Field(default=None, max_length=300)
+    # User-set filters from the Start screen. Applied when the explore view
+    # reads the industry package.
+    filters: SearchFilters = Field(default_factory=SearchFilters)
 
     @field_validator("industry", mode="before")
     @classmethod

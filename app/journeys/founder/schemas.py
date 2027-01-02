@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.journeys.shared.search_filters import SearchFilters
 from app.pipelines.founder_customers.schemas.founder import (
     CustomerTypes,
     Exclude,
@@ -38,6 +39,9 @@ class FounderIntent(BaseModel):
     exclude: Exclude = Field(default_factory=Exclude)
     # Set only through the not-a-fit routes; saving the product keeps it.
     not_a_fit: list[NotAFit] = Field(default_factory=list, max_length=MAX_LEFT_OUT)
+    # User-set filters from the Start screen. Forwarded to sourcing once the
+    # sourcing client's filter pass-through lands; ignored today.
+    filters: SearchFilters = Field(default_factory=SearchFilters)
 
     def missing(self) -> list[str]:
         """The parts a search cannot start without."""
