@@ -51,9 +51,10 @@ async def call(
     actor_id: str | None = None,
     reason: str | None = None,
     scope: str = ADMIN_SCOPE,
+    timeout: float = 10,
 ) -> tuple[Any | None, PeerState]:
     try:
-        client = AdminPeerClient(base_url=base_url(service), audience=service)
+        client = AdminPeerClient(base_url=base_url(service), audience=service, timeout=timeout)
         body = await client.request(
             method,
             path,

@@ -17,6 +17,9 @@ from app.admin_panel.schemas import AiUsageResponse, CountItem, UsageRow, Window
 # Bump when inroad-agents changes how it prices calls.
 PRICING_VERSION = "agents-recorded-cost-v1"
 
+# The agents service reads these totals from LangSmith, which can take 25 seconds.
+AGENT_READ_SECONDS = 35
+
 
 async def read(db: AsyncSession, days: int) -> AiUsageResponse:
     start, end = window(days)
@@ -32,7 +35,12 @@ async def read(db: AsyncSession, days: int) -> AiUsageResponse:
     total = await panel_db.total_users(db)
     params = {"group_by": "model", "since": start.isoformat(), "until": end.isoformat()}
     body, state = await peers.call(
-        "inroad-agents", "GET", "/v1/observability/usage", params=params, scope="observability:read"
+        "inroad-agents",
+        "GET",
+        "/v1/observability/usage",
+        params=params,
+        scope="observability:read",
+        timeout=AGENT_READ_SECONDS,
     )
     rows: list[UsageRow] = []
     unpriced = 0

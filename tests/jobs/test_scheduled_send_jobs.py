@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import uuid4
@@ -49,3 +50,74 @@ async def test_duplicate_send_worker_never_opens_a_second_session(monkeypatch, m
     monkeypatch.setattr(module, "async_session_factory", session)
     assert await getattr(module, name)({"redis": redis}, str(user)) is False
     assert attempts == []
+
+
+async def test_reusing_worker_context_does_not_reuse_another_jobs_report() -> None:
+    from arq import cron
+
+    from app.jobs import scheduled
+
+    async def first(ctx):
+        scheduled.report_job(ctx, error_code="source_unavailable", failed=1)
+
+    async def second(ctx):
+        return {"queued": 2}
+
+    jobs = [cron(first), cron(second)]
+    scheduled.configure(
+        jobs,
+        service="inroad-api",
+        queue="test",
+        settings=SimpleNamespace(),
+        descriptions={
+            first.__qualname__: ("First job", "Exercise a handled failure."),
+            second.__qualname__: ("Second job", "Exercise a later healthy job."),
+        },
+    )
+    ctx = {"redis": Redis()}
+    await jobs[0].coroutine(ctx)
+    assert ctx["scheduled_outcome"] == "failed"
+    ctx["scheduled_lock_skipped"] = True
+    await jobs[1].coroutine(ctx)
+    assert ctx["scheduled_outcome"] == "succeeded"
+    assert ctx["scheduled_error_code"] is None
+    assert ctx["scheduled_counts"] == {"queued": 2}
+    assert "scheduled_lock_skipped" not in ctx
+
+
+async def test_the_same_cron_cannot_overlap_across_worker_queues() -> None:
+    from arq import cron
+
+    from app.jobs import scheduled
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def work(ctx):
+        calls.append(True)
+        entered.set()
+        if len(calls) == 1:
+            await release.wait()
+
+    first, second = cron(work), cron(work)
+    for queue, item in (("old-queue", first), ("new-queue", second)):
+        scheduled.configure(
+            [item],
+            service="inroad-api",
+            queue=queue,
+            settings=SimpleNamespace(),
+            descriptions={
+                work.__qualname__: ("Find waiting work", "Test an overlapping deployment.")
+            },
+        )
+    redis = Redis()
+    task = asyncio.create_task(first.coroutine({"redis": redis}))
+    await entered.wait()
+    try:
+        later = {"redis": redis}
+        await second.coroutine(later)
+        assert calls == [True]
+        assert later["scheduled_lock_skipped"] is True
+    finally:
+        release.set()
+        await task

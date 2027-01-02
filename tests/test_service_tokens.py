@@ -219,6 +219,24 @@ async def test_the_keypair_script_puts_only_the_public_key_in_sourcings_config()
     assert entries[0]["issuer"] == "inroad-api" and entries[0]["subjects"] == ["inroad-api"]
 
 
+async def test_the_admin_keypair_is_printed_for_the_admin_deployment_only():
+    from scripts import generate_service_keypair
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        generate_service_keypair.main(["--admin"])
+    lines = out.getvalue().splitlines()
+    values = dict(line.split("=", 1) for line in lines if line.startswith("INROAD_"))
+    assert set(values) == {
+        "INROAD_ADMIN_SERVICE_TOKEN_KEY_ID",
+        "INROAD_ADMIN_SERVICE_TOKEN_PRIVATE_KEY",
+    }
+    entry = json.loads(lines[-1])
+    assert entry["issuer"] == "inroad-admin" and entry["subjects"] == ["inroad-admin"]
+    assert list(entry["keys"]) == [values["INROAD_ADMIN_SERVICE_TOKEN_KEY_ID"]]
+    assert values["INROAD_ADMIN_SERVICE_TOKEN_PRIVATE_KEY"] not in lines[-1]
+
+
 async def test_the_client_built_from_settings_sends_signed_tokens(configured, monkeypatch):
     configured()
     monkeypatch.setattr(settings, "sourcing_base_url", "http://sourcing.internal")

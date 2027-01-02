@@ -181,6 +181,24 @@ With it on, the app refuses to start while one of the required ones (all but the
 owner with `uv run python -m scripts.create_admin_owner --email you@example.com --name "Your Name"`;
 owners add other staff in the panel.
 
+To deploy it, run this repo's Docker image a second time with the settings above and the
+public API's `DATABASE_URL`, `REDIS_URL`, `INROAD_ARQ_QUEUE_NAME`, `JWT_SECRET` and `FERNET_KEY`. It needs no second
+worker. Then, in order:
+
+1. Run `python -m scripts.generate_service_keypair --admin`. The private key goes into the
+   admin deployment; add the printed entry to `SERVICE_AUTH_TRUSTED_ISSUERS` in
+   introlee-sourcing, introlee-intelligence and introlee-agents, next to the one for
+   `inroad-api`, and restart them and their workers.
+2. Run `alembic upgrade head`, with `INROAD_ADMIN_DB_ROLE` set if the app's database role
+   does not own the tables. If the admin tables already exist, that setting no longer has
+   an effect: run `REVOKE UPDATE, DELETE, TRUNCATE ON admin_audit_events FROM "<role>"`.
+3. Run `python -m scripts.create_admin_owner` as above.
+4. Register `INROAD_ADMIN_GOOGLE_REDIRECT_URI` on the Google client. The browser opens
+   this deployment during sign-in, so it needs a public `https` address.
+
+All three commands are in the image, for example
+`docker run --rm --env-file admin.env <image> alembic upgrade head`.
+
 Staff sign-in is tied to one browser. The admin app keeps a random key in a short-lived
 cookie and starts at `/admin/auth/google/start?browser=<SHA-256 of the key>`; the one-time
 login code works only when `/admin/auth/exchange` gets that key back as `browser_key`.
