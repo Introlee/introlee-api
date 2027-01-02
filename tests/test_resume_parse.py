@@ -31,7 +31,7 @@ from app.core.llm.base import (
     LLMInvalidResponseError,
     SchemaT,
 )
-from app.schemas.resume import ResumeParseResult
+from app.schemas.resume import ProjectEntry, ResumeParseResult
 from app.services.resume_parse import parse_resume
 from app.utils.resume_text import (
     DOCX_CONTENT_TYPE,
@@ -404,3 +404,53 @@ async def test_a_truncation_never_reaches_the_caller():
         await parse_resume(
             data=build_pdf(RESUME_LINES), content_type=PDF_CONTENT_TYPE, provider=provider
         )
+
+
+# --- project links ---
+
+SITE = "https://waivs.example/"
+REPO = "https://github.com/ada/waivs"
+
+
+@pytest.mark.parametrize(
+    ("url", "live_url", "expected"),
+    [
+        pytest.param(SITE, None, (None, SITE), id="website-filed-as-repository"),
+        pytest.param(SITE, "", (None, SITE), id="website-with-blank-live-link"),
+        pytest.param("waivs.example", None, (None, "waivs.example"), id="website-no-scheme"),
+        pytest.param(
+            "https://ada.github.io/waivs",
+            None,
+            (None, "https://ada.github.io/waivs"),
+            id="github-pages-is-a-website",
+        ),
+        pytest.param(None, REPO, (REPO, None), id="repository-filed-as-live"),
+        pytest.param(SITE, REPO, (REPO, SITE), id="swapped"),
+        pytest.param(SITE, "https://waivs.example", (None, "https://waivs.example"), id="same"),
+        pytest.param(REPO, SITE, (REPO, SITE), id="already-right"),
+        pytest.param(REPO, None, (REPO, None), id="repository-only"),
+        pytest.param("github.com/ada/waivs", None, ("github.com/ada/waivs", None), id="bare-repo"),
+        pytest.param(
+            "https://git.acme.example/waivs",
+            None,
+            ("https://git.acme.example/waivs", None),
+            id="company-code-server",
+        ),
+        pytest.param(
+            SITE, "https://demo.example", (SITE, "https://demo.example"), id="two-websites"
+        ),
+        pytest.param("on request", None, ("on request", None), id="not-a-link"),
+        pytest.param("http://[bad", None, ("http://[bad", None), id="malformed"),
+        pytest.param(None, None, (None, None), id="no-links"),
+    ],
+)
+async def test_project_links_land_in_the_right_field(url, live_url, expected):
+    provider = FakeProvider(
+        ResumeParseResult(projects=[ProjectEntry(name="Waivs", url=url, live_url=live_url)])
+    )
+
+    result = await parse_resume(
+        data=build_pdf(RESUME_LINES), content_type=PDF_CONTENT_TYPE, provider=provider
+    )
+
+    assert (result.projects[0].url, result.projects[0].live_url) == expected
