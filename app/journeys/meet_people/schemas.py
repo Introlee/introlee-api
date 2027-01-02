@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.journeys.shared.search_filters import SearchFilters
+
 
 def _clean_text(value: object) -> object:
     return " ".join(value.split()) if isinstance(value, str) else value
@@ -16,6 +18,9 @@ class MeetPeopleIntent(BaseModel):
     why: str = Field(default="", max_length=500)
     where: list[str] = Field(default_factory=list, max_length=5)
     leave_out: list[str] = Field(default_factory=list, max_length=20)
+    # User-set filters from the Start screen. Forwarded to sourcing once the
+    # sourcing client's filter pass-through lands; ignored today.
+    filters: SearchFilters = Field(default_factory=SearchFilters)
 
     @field_validator("who", "why", mode="before")
     @classmethod
